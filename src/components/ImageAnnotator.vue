@@ -25,12 +25,70 @@
                 </div>
 
                 <div v-else
-                    class="canvas-wrapper">
-                    <canvas ref="canvas"
+                    class="image-wrapper">
+                    <div class="image-container"
+                        ref="imageContainer"
                         @mousedown="handleMouseDown"
                         @mousemove="handleMouseMove"
                         @mouseup="handleMouseUp"
-                        @mouseleave="handleMouseLeave"></canvas>
+                        @mouseleave="handleMouseLeave">
+                        <img :src="imageSrc"
+                            alt="标注图片"
+                            @load="onImageLoad" />
+
+                        <!-- 已有的标注框 -->
+                        <div v-for="rect in rectangles"
+                            :key="rect.id"
+                            class="annotation-box"
+                            :class="{ active: selectedRect?.id === rect.id }"
+                            :style="{
+                                left: rect.x + 'px',
+                                top: rect.y + 'px',
+                                width: rect.width + 'px',
+                                height: rect.height + 'px',
+                                borderColor: rect.color,
+                                backgroundColor: rect.color + '20'
+                            }"
+                            @mousedown.stop="startDragRect($event, rect)">
+                            <div v-if="rect.label"
+                                class="label-tag"
+                                :style="{ backgroundColor: rect.color }">
+                                {{ rect.label }}
+                            </div>
+
+                            <!-- 调整大小的控制点 -->
+                            <template v-if="selectedRect?.id === rect.id">
+                                <div class="resize-handle nw"
+                                    @mousedown.stop="startResize($event, rect, 'nw')"></div>
+                                <div class="resize-handle n"
+                                    @mousedown.stop="startResize($event, rect, 'n')"></div>
+                                <div class="resize-handle ne"
+                                    @mousedown.stop="startResize($event, rect, 'ne')"></div>
+                                <div class="resize-handle e"
+                                    @mousedown.stop="startResize($event, rect, 'e')"></div>
+                                <div class="resize-handle se"
+                                    @mousedown.stop="startResize($event, rect, 'se')"></div>
+                                <div class="resize-handle s"
+                                    @mousedown.stop="startResize($event, rect, 's')"></div>
+                                <div class="resize-handle sw"
+                                    @mousedown.stop="startResize($event, rect, 'sw')"></div>
+                                <div class="resize-handle w"
+                                    @mousedown.stop="startResize($event, rect, 'w')"></div>
+                            </template>
+                        </div>
+
+                        <!-- 正在绘制的标注框 -->
+                        <div v-if="isDrawing && currentRect"
+                            class="annotation-box drawing"
+                            :style="{
+                                left: currentRect.x + 'px',
+                                top: currentRect.y + 'px',
+                                width: currentRect.width + 'px',
+                                height: currentRect.height + 'px',
+                                borderColor: currentRect.color,
+                                backgroundColor: currentRect.color + '20'
+                            }"></div>
+                    </div>
                 </div>
             </div>
 
@@ -76,8 +134,8 @@
                                 <input v-model.number="rect.x"
                                     type="number"
                                     @click.stop
-                                    @input="redraw"
-                                    class="number-input" />
+                                    class="number-input"
+                                    min="0" />
                             </div>
 
                             <div class="detail-row">
@@ -85,8 +143,8 @@
                                 <input v-model.number="rect.y"
                                     type="number"
                                     @click.stop
-                                    @input="redraw"
-                                    class="number-input" />
+                                    class="number-input"
+                                    min="0" />
                             </div>
 
                             <div class="detail-row">
@@ -94,8 +152,8 @@
                                 <input v-model.number="rect.width"
                                     type="number"
                                     @click.stop
-                                    @input="redraw"
-                                    class="number-input" />
+                                    class="number-input"
+                                    min="1" />
                             </div>
 
                             <div class="detail-row">
@@ -103,8 +161,8 @@
                                 <input v-model.number="rect.height"
                                     type="number"
                                     @click.stop
-                                    @input="redraw"
-                                    class="number-input" />
+                                    class="number-input"
+                                    min="1" />
                             </div>
                         </div>
                     </div>
@@ -120,26 +178,39 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue'
+import { ref } from 'vue'
 import type { Rectangle, AnnotationData, Point } from '../types/annotation'
 
-const canvas = ref<HTMLCanvasElement | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
+const imageContainer = ref<HTMLDivElement | null>(null)
 const imageLoaded = ref(false)
 const isDragging = ref(false)
 
-const image = ref<HTMLImageElement | null>(null)
+const imageSrc = ref('')
+const imageName = ref('')
+const imageWidth = ref(0)
+const imageHeight = ref(0)
+
 const rectangles = ref<Rectangle[]>([])
 const selectedRect = ref<Rectangle | null>(null)
 const isDrawing = ref(false)
 const startPoint = ref<Point | null>(null)
 const currentRect = ref<Rectangle | null>(null)
 
-const imageName = ref('')
+// 拖拽相关状态
+const isDraggingRect = ref(false)
+const dragStartPos = ref<Point | null>(null)
+const dragRectOriginal = ref<{ x: number; y: number } | null>(null)
+
+// 调整大小相关状态
+const isResizing = ref(false)
+const resizeDirection = ref<string>('')
+const resizeStartPos = ref<Point | null>(null)
+const resizeRectOriginal = ref<Rectangle | null>(null)
 
 // 生成随机颜色
 const getRandomColor = () => {
-    const colors = ['#FF6B6B', '#4ECDC4', '#45B7D1', '#FFA07A', '#98D8C8', '#F7DC6F', '#BB8FCE']
+    const colors = ['#FF6B6B', '#4ECDC4', '#45B7D1', '#FFA07A', '#98D8C8', '#F7DC6F', '#BB8FCE', '#FF69B4', '#20B2AA']
     return colors[Math.floor(Math.random() * colors.length)]
 }
 
@@ -176,101 +247,23 @@ const loadImage = (file: File) => {
     imageName.value = file.name
     const reader = new FileReader()
     reader.onload = (e) => {
-        const img = new Image()
-        img.onload = () => {
-            image.value = img
-            imageLoaded.value = true
-            initCanvas()
-        }
-        img.src = e.target?.result as string
+        imageSrc.value = e.target?.result as string
+        imageLoaded.value = true
     }
     reader.readAsDataURL(file)
 }
 
-// 初始化画布
-const initCanvas = () => {
-    if (!canvas.value || !image.value) return
-
-    const container = canvas.value.parentElement
-    if (!container) return
-
-    const containerWidth = container.clientWidth
-    const containerHeight = container.clientHeight
-
-    const imgAspect = image.value.width / image.value.height
-    const containerAspect = containerWidth / containerHeight
-
-    let canvasWidth, canvasHeight
-
-    if (imgAspect > containerAspect) {
-        canvasWidth = containerWidth
-        canvasHeight = containerWidth / imgAspect
-    } else {
-        canvasHeight = containerHeight
-        canvasWidth = containerHeight * imgAspect
-    }
-
-    canvas.value.width = canvasWidth
-    canvas.value.height = canvasHeight
-
-    redraw()
+// 图片加载完成
+const onImageLoad = (event: Event) => {
+    const img = event.target as HTMLImageElement
+    imageWidth.value = img.naturalWidth
+    imageHeight.value = img.naturalHeight
 }
 
-// 重绘画布
-const redraw = () => {
-    if (!canvas.value || !image.value) return
-
-    const ctx = canvas.value.getContext('2d')
-    if (!ctx) return
-
-    ctx.clearRect(0, 0, canvas.value.width, canvas.value.height)
-    ctx.drawImage(image.value, 0, 0, canvas.value.width, canvas.value.height)
-
-    // 绘制所有矩形
-    rectangles.value.forEach((rect) => {
-        drawRectangle(ctx, rect, rect.id === selectedRect.value?.id)
-    })
-
-    // 绘制当前正在画的矩形
-    if (isDrawing.value && currentRect.value) {
-        drawRectangle(ctx, currentRect.value, false, true)
-    }
-}
-
-// 绘制矩形
-const drawRectangle = (
-    ctx: CanvasRenderingContext2D,
-    rect: Rectangle,
-    isSelected: boolean,
-    isDrawing: boolean = false
-) => {
-    ctx.strokeStyle = rect.color
-    ctx.lineWidth = isSelected ? 3 : 2
-    ctx.setLineDash(isDrawing ? [5, 5] : [])
-    ctx.strokeRect(rect.x, rect.y, rect.width, rect.height)
-
-    if (!isDrawing) {
-        ctx.fillStyle = rect.color + '33'
-        ctx.fillRect(rect.x, rect.y, rect.width, rect.height)
-
-        // 绘制标签
-        if (rect.label) {
-            ctx.fillStyle = rect.color
-            ctx.font = '14px Arial'
-            const textWidth = ctx.measureText(rect.label).width
-            ctx.fillRect(rect.x, rect.y - 20, textWidth + 10, 20)
-            ctx.fillStyle = '#fff'
-            ctx.fillText(rect.label, rect.x + 5, rect.y - 5)
-        }
-    }
-
-    ctx.setLineDash([])
-}
-
-// 获取鼠标在画布上的坐标
+// 获取鼠标在容器中的相对坐标
 const getMousePos = (event: MouseEvent): Point => {
-    if (!canvas.value) return { x: 0, y: 0 }
-    const rect = canvas.value.getBoundingClientRect()
+    if (!imageContainer.value) return { x: 0, y: 0 }
+    const rect = imageContainer.value.getBoundingClientRect()
     return {
         x: event.clientX - rect.left,
         y: event.clientY - rect.top,
@@ -279,22 +272,12 @@ const getMousePos = (event: MouseEvent): Point => {
 
 // 鼠标按下
 const handleMouseDown = (event: MouseEvent) => {
-    const pos = getMousePos(event)
-
-    // 检查是否点击了已有矩形
-    const clickedRect = rectangles.value.find((rect) => {
-        return (
-            pos.x >= rect.x &&
-            pos.x <= rect.x + rect.width &&
-            pos.y >= rect.y &&
-            pos.y <= rect.y + rect.height
-        )
-    })
-
-    if (clickedRect) {
-        selectRect(clickedRect)
+    // 如果点击的是已有标注框，不创建新的
+    if ((event.target as HTMLElement).classList.contains('annotation-box')) {
         return
     }
+
+    const pos = getMousePos(event)
 
     // 开始绘制新矩形
     isDrawing.value = true
@@ -313,9 +296,55 @@ const handleMouseDown = (event: MouseEvent) => {
 
 // 鼠标移动
 const handleMouseMove = (event: MouseEvent) => {
+    const pos = getMousePos(event)
+
+    // 处理拖拽移动标注框
+    if (isDraggingRect.value && dragStartPos.value && dragRectOriginal.value && selectedRect.value) {
+        const deltaX = pos.x - dragStartPos.value.x
+        const deltaY = pos.y - dragStartPos.value.y
+        selectedRect.value.x = dragRectOriginal.value.x + deltaX
+        selectedRect.value.y = dragRectOriginal.value.y + deltaY
+        return
+    }
+
+    // 处理调整大小
+    if (isResizing.value && resizeStartPos.value && resizeRectOriginal.value && selectedRect.value) {
+        const deltaX = pos.x - resizeStartPos.value.x
+        const deltaY = pos.y - resizeStartPos.value.y
+
+        const dir = resizeDirection.value
+
+        // 根据拖拽方向调整标注框
+        if (dir.includes('n')) {
+            selectedRect.value.y = resizeRectOriginal.value.y + deltaY
+            selectedRect.value.height = resizeRectOriginal.value.height - deltaY
+        }
+        if (dir.includes('s')) {
+            selectedRect.value.height = resizeRectOriginal.value.height + deltaY
+        }
+        if (dir.includes('w')) {
+            selectedRect.value.x = resizeRectOriginal.value.x + deltaX
+            selectedRect.value.width = resizeRectOriginal.value.width - deltaX
+        }
+        if (dir.includes('e')) {
+            selectedRect.value.width = resizeRectOriginal.value.width + deltaX
+        }
+
+        // 确保最小尺寸
+        if (selectedRect.value.width < 10) {
+            selectedRect.value.width = 10
+            selectedRect.value.x = resizeRectOriginal.value.x
+        }
+        if (selectedRect.value.height < 10) {
+            selectedRect.value.height = 10
+            selectedRect.value.y = resizeRectOriginal.value.y
+        }
+        return
+    }
+
+    // 处理绘制新标注框
     if (!isDrawing.value || !startPoint.value || !currentRect.value) return
 
-    const pos = getMousePos(event)
     const width = pos.x - startPoint.value.x
     const height = pos.y - startPoint.value.y
 
@@ -323,12 +352,28 @@ const handleMouseMove = (event: MouseEvent) => {
     currentRect.value.y = height < 0 ? pos.y : startPoint.value.y
     currentRect.value.width = Math.abs(width)
     currentRect.value.height = Math.abs(height)
-
-    redraw()
 }
 
 // 鼠标抬起
 const handleMouseUp = () => {
+    // 结束拖拽
+    if (isDraggingRect.value) {
+        isDraggingRect.value = false
+        dragStartPos.value = null
+        dragRectOriginal.value = null
+        return
+    }
+
+    // 结束调整大小
+    if (isResizing.value) {
+        isResizing.value = false
+        resizeDirection.value = ''
+        resizeStartPos.value = null
+        resizeRectOriginal.value = null
+        return
+    }
+
+    // 结束绘制新标注框
     if (isDrawing.value && currentRect.value) {
         if (currentRect.value.width > 10 && currentRect.value.height > 10) {
             rectangles.value.push({ ...currentRect.value })
@@ -337,13 +382,12 @@ const handleMouseUp = () => {
         isDrawing.value = false
         startPoint.value = null
         currentRect.value = null
-        redraw()
     }
 }
 
 // 鼠标离开
 const handleMouseLeave = () => {
-    if (isDrawing.value) {
+    if (isDrawing.value || isDraggingRect.value || isResizing.value) {
         handleMouseUp()
     }
 }
@@ -351,7 +395,23 @@ const handleMouseLeave = () => {
 // 选择矩形
 const selectRect = (rect: Rectangle) => {
     selectedRect.value = rect
-    redraw()
+}
+
+// 开始拖拽标注框
+const startDragRect = (event: MouseEvent, rect: Rectangle) => {
+    selectedRect.value = rect
+    isDraggingRect.value = true
+    dragStartPos.value = getMousePos(event)
+    dragRectOriginal.value = { x: rect.x, y: rect.y }
+}
+
+// 开始调整大小
+const startResize = (event: MouseEvent, rect: Rectangle, direction: string) => {
+    selectedRect.value = rect
+    isResizing.value = true
+    resizeDirection.value = direction
+    resizeStartPos.value = getMousePos(event)
+    resizeRectOriginal.value = { ...rect }
 }
 
 // 删除矩形
@@ -360,28 +420,29 @@ const deleteRect = (id: string) => {
     if (selectedRect.value?.id === id) {
         selectedRect.value = null
     }
-    redraw()
 }
 
 // 清除图片
 const clearImage = () => {
     if (confirm('确定要清除当前图片和所有标注吗？')) {
         imageLoaded.value = false
-        image.value = null
+        imageSrc.value = ''
         rectangles.value = []
         selectedRect.value = null
         imageName.value = ''
+        imageWidth.value = 0
+        imageHeight.value = 0
     }
 }
 
 // 导出标注
 const exportAnnotations = (): AnnotationData | null => {
-    if (!image.value) return null
+    if (!imageLoaded.value) return null
 
     return {
         imageName: imageName.value,
-        imageWidth: image.value.width,
-        imageHeight: image.value.height,
+        imageWidth: imageWidth.value,
+        imageHeight: imageHeight.value,
         rectangles: rectangles.value.map((rect) => ({ ...rect })),
     }
 }
@@ -395,28 +456,12 @@ const importAnnotations = (data: AnnotationData) => {
 
     rectangles.value = data.rectangles.map((rect) => ({ ...rect }))
     selectedRect.value = null
-    redraw()
 }
 
 // 检查是否有图片
 const hasImage = () => {
     return imageLoaded.value
 }
-
-// 窗口大小改变时重新绘制
-const handleResize = () => {
-    if (imageLoaded.value) {
-        initCanvas()
-    }
-}
-
-onMounted(() => {
-    window.addEventListener('resize', handleResize)
-})
-
-onUnmounted(() => {
-    window.removeEventListener('resize', handleResize)
-})
 
 // 暴露方法给父组件
 defineExpose({
@@ -504,19 +549,141 @@ defineExpose({
     background-color: #45a049;
 }
 
-.canvas-wrapper {
+.image-wrapper {
     width: 100%;
     height: 100%;
     display: flex;
     align-items: center;
     justify-content: center;
+    padding: 1rem;
 }
 
-canvas {
-    max-width: 95%;
-    max-height: 95%;
+.image-container {
+    position: relative;
+    max-width: 100%;
+    max-height: 100%;
     cursor: crosshair;
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5);
+    border-radius: 4px;
+    overflow: hidden;
+}
+
+.image-container img {
+    display: block;
+    max-width: 100%;
+    max-height: calc(100vh - 120px);
+    width: auto;
+    height: auto;
+    user-select: none;
+    pointer-events: none;
+}
+
+.annotation-box {
+    position: absolute;
+    border: 2px solid;
+    pointer-events: auto;
+    cursor: move;
+    transition: all 0.2s;
+    box-sizing: border-box;
+}
+
+.annotation-box.drawing {
+    border-style: dashed;
+    pointer-events: none;
+}
+
+.annotation-box.active {
+    border-width: 3px;
+    box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.5);
+}
+
+.annotation-box:hover:not(.drawing) {
+    opacity: 0.9;
+    transform: scale(1.02);
+}
+
+.label-tag {
+    position: absolute;
+    top: -24px;
+    left: 0;
+    padding: 2px 8px;
+    color: white;
+    font-size: 12px;
+    font-weight: bold;
+    white-space: nowrap;
+    border-radius: 3px 3px 0 0;
+    user-select: none;
+    pointer-events: none;
+}
+
+/* 调整大小的控制点 */
+.resize-handle {
+    position: absolute;
+    width: 10px;
+    height: 10px;
+    background-color: #2196f3;
+    border: 2px solid white;
+    border-radius: 50%;
+    z-index: 10;
+}
+
+.resize-handle:hover {
+    background-color: #1976d2;
+    transform: scale(1.3);
+}
+
+/* 四个角 */
+.resize-handle.nw {
+    top: -5px;
+    left: -5px;
+    cursor: nw-resize;
+}
+
+.resize-handle.ne {
+    top: -5px;
+    right: -5px;
+    cursor: ne-resize;
+}
+
+.resize-handle.sw {
+    bottom: -5px;
+    left: -5px;
+    cursor: sw-resize;
+}
+
+.resize-handle.se {
+    bottom: -5px;
+    right: -5px;
+    cursor: se-resize;
+}
+
+/* 四条边 */
+.resize-handle.n {
+    top: -5px;
+    left: 50%;
+    transform: translateX(-50%);
+    cursor: n-resize;
+}
+
+.resize-handle.s {
+    bottom: -5px;
+    left: 50%;
+    transform: translateX(-50%);
+    cursor: s-resize;
+}
+
+.resize-handle.w {
+    top: 50%;
+    left: -5px;
+    transform: translateY(-50%);
+    cursor: w-resize;
+}
+
+.resize-handle.e {
+    top: 50%;
+    right: -5px;
+    transform: translateY(-50%);
+    cursor: e-resize;
 }
 
 .sidebar {
@@ -592,6 +759,7 @@ canvas {
     height: 20px;
     border-radius: 4px;
     border: 1px solid #666;
+    flex-shrink: 0;
 }
 
 .label-input {
@@ -611,6 +779,7 @@ canvas {
     border-radius: 4px;
     cursor: pointer;
     font-size: 0.9rem;
+    flex-shrink: 0;
 }
 
 .btn-delete:hover {
@@ -661,6 +830,25 @@ canvas {
     font-size: 0.9rem;
 }
 
+/* 滚动条样式 */
+.annotations-list::-webkit-scrollbar {
+    width: 8px;
+}
+
+.annotations-list::-webkit-scrollbar-track {
+    background: #2d2d2d;
+    border-radius: 4px;
+}
+
+.annotations-list::-webkit-scrollbar-thumb {
+    background: #555;
+    border-radius: 4px;
+}
+
+.annotations-list::-webkit-scrollbar-thumb:hover {
+    background: #666;
+}
+
 @media (prefers-color-scheme: light) {
 
     .canvas-area,
@@ -708,6 +896,22 @@ canvas {
 
     .empty-hint {
         color: #999;
+    }
+
+    .canvas-area {
+        background-color: #f8f8f8;
+    }
+
+    .annotations-list::-webkit-scrollbar-track {
+        background: #f0f0f0;
+    }
+
+    .annotations-list::-webkit-scrollbar-thumb {
+        background: #ccc;
+    }
+
+    .annotations-list::-webkit-scrollbar-thumb:hover {
+        background: #bbb;
     }
 }
 </style>
