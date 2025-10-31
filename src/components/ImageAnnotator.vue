@@ -443,7 +443,7 @@ defineExpose({
 }
 
 .canvas-area {
-    flex: 1;
+    flex: 3;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -513,14 +513,15 @@ defineExpose({
 }
 
 canvas {
-    max-width: 100%;
-    max-height: 100%;
+    max-width: 95%;
+    max-height: 95%;
     cursor: crosshair;
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
 }
 
 .sidebar {
-    width: 320px;
+    width: 280px;
+    min-width: 280px;
     background-color: #2d2d2d;
     border-radius: 8px;
     display: flex;
